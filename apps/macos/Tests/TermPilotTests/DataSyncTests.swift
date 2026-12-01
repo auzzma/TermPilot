@@ -1,9 +1,57 @@
 import XCTest
+import GRDB
 import TermPilotCore
 import TermPilotDomain
-import TermPilotPersistence
+@testable import TermPilotPersistence
 
 final class DataSyncTests: XCTestCase {
+    func testEditsUseRowVersionsFromOlderSyncedPayloads() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try VaultStore(databaseURL: root.appendingPathComponent("vault.sqlite"))
+        _ = try SharedCore.call(["method": "sync.configure", "directory": root.path, "auto": false,
+                                 "provider": ["kind": "folder", "path": root.appendingPathComponent("cloud").path],
+                                 "passphrase": "payload-revision-test", "confirmed": true])
+        let cipher = try VaultCredentialCipher(keyURL: store.credentialKeyURL)
+        var configuration = Configuration()
+        configuration.prepareDatabase { db in
+            db.add(function: DatabaseFunction("tp_sync_seal", argumentCount: 1) { args in
+                try cipher.sealSyncJournal(XCTUnwrap(String.fromDatabaseValue(args[0])))
+            })
+        }
+        let fixture = try DatabaseQueue(path: store.databaseURL.path, configuration: configuration)
+        try await fixture.write { db in
+            for (table, fields) in [
+                ("host_notes", ["title": "Note", "body": "remote"] as [String: Any]),
+                ("automation_scripts", ["title": "Script", "body": "remote", "shell": "sh", "createdAt": 100, "updatedAt": 101]),
+                ("port_forward_rules", ["name": "Forward", "kind": "dynamic", "localPort": 8080]),
+            ] {
+                let id = UUID().uuidString
+                var payload = fields
+                payload["id"] = id
+                try db.execute(sql: "INSERT INTO \(table)(id,payload,updated_at) VALUES (?,?,'2025-01-01 00:00:00.281')",
+                               arguments: [id, try JSONSerialization.data(withJSONObject: payload)])
+            }
+        }
+        let notes = try await store.fetchHostNotes(), scripts = try await store.fetchAutomationScripts()
+        let rules = try await store.fetchPortForwardRules()
+        let note = try XCTUnwrap(notes.first), script = try XCTUnwrap(scripts.first), rule = try XCTUnwrap(rules.first)
+        XCTAssertEqual(note.updatedAt.timeIntervalSince1970, 1_735_689_600.281, accuracy: 0.000_001)
+        XCTAssertEqual(note.createdAt.timeIntervalSince1970, 1_735_689_600.281, accuracy: 0.000_001)
+        XCTAssertEqual(script.updatedAt.timeIntervalSince1970, 1_735_689_600.281, accuracy: 0.000_001)
+        XCTAssertEqual(script.createdAt.timeIntervalSinceReferenceDate, 100)
+        XCTAssertEqual(rule.updatedAt.timeIntervalSince1970, 1_735_689_600.281, accuracy: 0.000_001)
+        try await store.saveHostNote(note)
+        try await store.saveAutomationScript(script)
+        try await store.savePortForwardRule(rule)
+        do {
+            try await store.saveHostNote(note)
+            XCTFail("A draft from before the successful save must be rejected")
+        } catch {
+            XCTAssertEqual((error as NSError).domain, "TermPilot.Sync")
+        }
+    }
+
     func testCompleteVersionHistoryCountThroughNativeBridge() throws {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent("TermPilot-full-sync-\(UUID().uuidString)")
         defer {try? FileManager.default.removeItem(at:root)}

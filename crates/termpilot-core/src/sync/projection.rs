@@ -192,6 +192,10 @@ pub(super) fn write_row(
             let mut payload = current.clone();
             policy::overlay(&mut payload, &value);
             payload["id"] = json!(id);
+            payload["updatedAt"] = crate::vault::model::swift_date(&json!(now));
+            if payload["createdAt"].is_null() {
+                payload["createdAt"] = payload["updatedAt"].clone();
+            }
             if let Some(host) = value.get("host_id") {
                 payload["hostID"] = host.clone();
             }

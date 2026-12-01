@@ -1055,6 +1055,38 @@ fn stale_editor_is_rejected_without_losing_new_remote_fields() {
     assert_eq!(a.list("hosts").unwrap()[0]["label"], "remote change");
 }
 #[test]
+fn projected_payloads_use_the_local_row_version_for_edits() {
+    let fixture = Fixture::new();
+    let vault = fixture.peer("A", &uuid::Uuid::new_v4().to_string());
+    for (collection, table, mut remote, field) in [
+        ("notes", "host_notes", json!({"title":"note","body":"one"}), "body"),
+        ("scripts", "automation_scripts", json!({"title":"script","shell":"sh","body":"one"}), "body"),
+        ("forwards", "port_forward_rules", json!({"name":"one","kind":"dynamic","localPort":8080}), "name"),
+    ] {
+        let id = uuid::Uuid::new_v4().to_string().to_uppercase();
+        let project = |row: &serde_json::Value| projection::write_row(&vault.db, &vault.key, table, "id", &id, row).unwrap();
+        project(&remote);
+        let read = || vault.get(collection, &json!(id)).unwrap().unwrap();
+        let created = read();
+        assert!(created["createdAt"].is_number());
+
+        // Simulate an installed database whose payload predates its SQL edit version.
+        vault.db.execute(&format!("UPDATE {table} SET updated_at='2025-01-01 00:00:00.281' WHERE id=?1"), [&id]).unwrap();
+        let stale = read();
+        assert_eq!(stale["updatedAt"], crate::vault::model::swift_date(&json!("2025-01-01T00:00:00.281Z")));
+        remote[field] = json!("two");
+        project(&remote);
+        let fresh = read();
+        assert_eq!(fresh[field], "two");
+        assert_eq!(fresh["createdAt"], created["createdAt"]);
+        let bytes: Vec<u8> = vault.db.query_row(&format!("SELECT payload FROM {table} WHERE id=?1"), [&id], |r| r.get(0)).unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(payload["updatedAt"], fresh["updatedAt"]);
+        assert_eq!(vault.save(collection, stale, None).unwrap_err().code, "staleEdit");
+        assert_eq!(vault.save(collection, fresh, None).unwrap()[field], "two");
+    }
+}
+#[test]
 fn compressed_snapshot_and_small_increment_stay_incremental() {
     let fixture = Fixture::new();
     let a = fixture.peer("A", &uuid::Uuid::new_v4().to_string());

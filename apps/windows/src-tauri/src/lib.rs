@@ -100,6 +100,7 @@ pub fn run() {
             commands::delete_credential,
             commands::save_proxy,
             commands::delete_proxy,
+            commands::set_forward_status,
             commands::save_forward,
             commands::save_script,
             commands::save_snippet,

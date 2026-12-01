@@ -1,18 +1,26 @@
 use crate::connection::CoreError;
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use serde_json::{json, Value};
 
 pub const SWIFT_EPOCH: f64 = 978307200.0;
 pub fn now() -> Value {
     json!(Utc::now().timestamp_millis() as f64 / 1000.0 - SWIFT_EPOCH)
 }
+fn datetime(value: &Value) -> Option<DateTime<Utc>> {
+    DateTime::from_timestamp_millis(((value.as_f64()? + SWIFT_EPOCH) * 1000.0).round() as i64)
+}
 pub fn sql_date(value: &Value) -> Value {
-    if let Some(n) = value.as_f64() {
-        if let Some(dt) = DateTime::from_timestamp_millis(((n + SWIFT_EPOCH) * 1000.0) as i64) {
-            return json!(dt.format("%Y-%m-%d %H:%M:%S%.3f").to_string());
-        }
-    }
-    value.clone()
+    datetime(value)
+        .map(|dt| json!(dt.format("%Y-%m-%d %H:%M:%S%.3f").to_string()))
+        .unwrap_or_else(|| value.clone())
+}
+pub fn iso_date(value: &Value, precision: SecondsFormat) -> Value {
+    datetime(value)
+        .map(|dt| json!(dt.to_rfc3339_opts(precision, true)))
+        .unwrap_or_else(|| value.clone())
+}
+pub fn is_date_key(key: &str) -> bool {
+    matches!(key, "createdAt" | "updatedAt" | "exportedAt" | "startedAt" | "endedAt" | "lastUsedAt")
 }
 pub fn swift_date(value: &Value) -> Value {
     if let Some(s) = value.as_str() {
@@ -33,21 +41,8 @@ pub fn swift_date(value: &Value) -> Value {
 pub fn backup_dates(value: &mut Value, to_iso: bool) {
     if let Some(object) = value.as_object_mut() {
         for (key, item) in object.iter_mut() {
-            if matches!(
-                key.as_str(),
-                "createdAt" | "updatedAt" | "exportedAt" | "startedAt" | "endedAt" | "lastUsedAt"
-            ) {
-                if to_iso {
-                    if let Some(n) = item.as_f64() {
-                        if let Some(dt) =
-                            DateTime::from_timestamp_millis(((n + SWIFT_EPOCH) * 1000.0) as i64)
-                        {
-                            *item = json!(dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
-                        }
-                    }
-                } else {
-                    *item = swift_date(item);
-                }
+            if is_date_key(key) {
+                *item = if to_iso { iso_date(item, SecondsFormat::Secs) } else { swift_date(item) };
             } else {
                 backup_dates(item, to_iso);
             }

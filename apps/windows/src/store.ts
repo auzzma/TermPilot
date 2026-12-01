@@ -70,7 +70,7 @@ interface AppStore extends BootstrapSnapshot {
   refreshPersistentData: () => Promise<void>;
   setNavigation: (section: NavigationSection) => void;
   selectHost: (id?: string) => void;
-  saveHost: (host: Host) => Promise<void>;
+  saveHost: (host: Host) => Promise<Host>;
   saveHosts: (hosts: Host[]) => Promise<void>;
   deleteHost: (id: string) => Promise<void>;
   saveGroup: (group: HostGroup) => Promise<void>;
@@ -79,15 +79,15 @@ interface AppStore extends BootstrapSnapshot {
   deleteCredential: (id: string) => Promise<void>;
   saveProxy: (profile: ProxyProfile) => Promise<void>;
   deleteProxy: (id: string) => Promise<void>;
-  saveForward: (rule: PortForwardRule) => Promise<void>;
+  saveForward: (rule: PortForwardRule) => Promise<PortForwardRule>;
   setForwardStatus: (
     id: string,
     status: PortForwardRule["status"],
     error?: string,
-  ) => void;
+  ) => Promise<PortForwardRule | null>;
   saveScript: (script: AutomationScript) => Promise<void>;
   saveSnippet: (snippet: Snippet) => Promise<void>;
-  saveNote: (note: HostNote) => Promise<void>;
+  saveNote: (note: HostNote) => Promise<HostNote>;
   deleteEntity: (
     kind: "forward" | "script" | "snippet" | "note",
     id: string,
@@ -325,9 +325,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
             connecting,
             snapshot.preferences.autoAcceptSshHostKeys,
           );
-          get().setForwardStatus(rule.id, "active");
+          await get().setForwardStatus(rule.id, "active");
         } catch (reason) {
-          get().setForwardStatus(rule.id, "error", message(reason));
+          await get().setForwardStatus(rule.id, "error", message(reason));
         }
       }
     } catch (error) {
@@ -366,6 +366,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   saveHost: async (host) => {
     const saved = await api.saveHost(host);
     set((state) => ({ hosts: upsert(state.hosts, saved) }));
+    return saved;
   },
   saveHosts: async (hosts) => {
     const saved = await api.saveHosts(hosts);
@@ -422,20 +423,18 @@ export const useAppStore = create<AppStore>((set, get) => ({
   saveForward: async (rule) => {
     const saved = await api.saveForward(rule);
     set((state) => ({ forwards: upsert(state.forwards, saved) }));
+    return saved;
   },
-  setForwardStatus: (forwardId, status, error) => {
-    const rule = get().forwards.find((item) => item.id === forwardId);
-    if (!rule) return;
-    const updated: PortForwardRule = {
-      ...rule,
-      status,
-      error,
-      lastUsedAt:
-        status === "active" ? new Date().toISOString() : rule.lastUsedAt,
-      updatedAt: new Date().toISOString(),
-    };
-    set((state) => ({ forwards: upsert(state.forwards, updated) }));
-    void api.saveForward(updated);
+  setForwardStatus: async (id, status, error) => {
+    try {
+      const saved = await api.setForwardStatus(id, status, error);
+      if (saved) set((state) => ({ forwards: upsert(state.forwards, saved) }));
+      persistenceResult("forward:" + id);
+      return saved;
+    } catch (reason) {
+      persistenceResult("forward:" + id, reason);
+      return null;
+    }
   },
   saveScript: async (script) => {
     const saved = await api.saveScript(script);
@@ -448,6 +447,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   saveNote: async (note) => {
     const saved = await api.saveNote(note);
     set((state) => ({ notes: upsert(state.notes, saved) }));
+    return saved;
   },
   deleteEntity: async (kind, id) => {
     await api.deleteEntity(kind, id);

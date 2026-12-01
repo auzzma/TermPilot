@@ -245,6 +245,7 @@ describe("host batch management", () => {
       "target",
     );
 
+    expect(updated.every(item => item.updatedAt === "2026-01-01T00:00:00Z")).toBe(true);
     expect(
       updated.map(({ id, groupId, sortOrder }) => ({
         id,

@@ -312,11 +312,7 @@ function CredentialPanel() {
       >
         <EditorForm
           title={draft.label || "New credential"}
-          onSave={() => {
-            void save(draft).catch((reason) =>
-              setFeedback({ kind: "error", message: errorMessage(reason) }),
-            );
-          }}
+          onSave={() => save(draft)}
           onDelete={
             items.some((item) => item.id === draft.id)
               ? () => setDeleting({ credential: draft })
@@ -834,7 +830,7 @@ function CredentialExportDialog({
   hosts: Host[];
   proxies: ProxyProfile[];
   onClose: () => void;
-  onSaveHost: (host: Host) => Promise<void>;
+  onSaveHost: (host: Host) => Promise<unknown>;
   onComplete: (succeeded: number, failed: number) => void;
 }) {
   const t = useTranslation();
@@ -1228,7 +1224,7 @@ function ProxyPanel() {
     >
       <EditorForm
         title={draft.label || "New proxy"}
-        onSave={() => void save(draft)}
+        onSave={() => save(draft)}
         onDelete={
           items.some((item) => item.id === draft.id)
             ? () => void remove(draft.id).then(() => setDraft(newProxy()))
@@ -1364,7 +1360,7 @@ function ForwardPanel() {
     >
       <EditorForm
         title={draft.name || "New forwarding rule"}
-        onSave={() => void save(draft)}
+        onSave={() => save(draft)}
         onDelete={
           items.some((item) => item.id === draft.id)
             ? () =>
@@ -1377,13 +1373,13 @@ function ForwardPanel() {
           draft.hostId
             ? {
               label: draft.status === "active" ? "Stop" : "Start",
-              onClick: () => {
-                if (draft.status === "active") {
-                  void invoke("forward_stop", { id: draft.id }).then(() => {
-                    const next = { ...draft, status: "inactive" as const };
-                    setDraft(next);
-                    void save(next);
-                  });
+              onClick: async () => {
+                const rule = await save(draft);
+                setDraft(rule);
+                if (rule.status === "active") {
+                  await api.stopForward(rule.id);
+                  const stopped = await useAppStore.getState().setForwardStatus(rule.id, "inactive");
+                  if (stopped) setDraft(stopped);
                   return;
                 }
                 const source = hosts.find((host) => host.id === draft.hostId);
@@ -1415,31 +1411,15 @@ function ForwardPanel() {
                   proxyConfiguration:
                     proxy?.configuration ?? source.proxyConfiguration,
                 };
-                const connecting = {
-                  ...draft,
-                  status: "connecting" as const,
-                };
-                setDraft(connecting);
-                void invoke("forward_start", {
-                  host,
-                  rule: draft,
-                  autoAcceptHostKeys:
-                    preferences.autoAcceptSshHostKeys,
-                })
-                  .then(() => {
-                    const active = { ...draft, status: "active" as const };
-                    setDraft(active);
-                    void save(active);
-                  })
-                  .catch((reason: unknown) => {
-                    const failed = {
-                      ...draft,
-                      status: "error" as const,
-                      error: String(reason),
-                    };
-                    setDraft(failed);
-                    void save(failed);
-                  });
+                try {
+                  await api.startForward(host, rule, preferences.autoAcceptSshHostKeys);
+                } catch (reason) {
+                  const failed = await useAppStore.getState().setForwardStatus(rule.id, "error", errorMessage(reason));
+                  if (failed) setDraft(failed);
+                  throw reason;
+                }
+                const active = await useAppStore.getState().setForwardStatus(rule.id, "active");
+                if (active) setDraft(active);
               },
             }
             : undefined
@@ -1551,7 +1531,7 @@ function ScriptPanel() {
     >
       <EditorForm
         title={draft.title || "New script"}
-        onSave={() => void save(draft)}
+        onSave={() => save(draft)}
         onDelete={
           items.some((item) => item.id === draft.id)
             ? () =>
@@ -1616,7 +1596,7 @@ function SnippetPanel() {
     >
       <EditorForm
         title={draft.title || "New snippet"}
-        onSave={() => void save(draft)}
+        onSave={() => save(draft)}
         onDelete={
           items.some((item) => item.id === draft.id)
             ? () =>
@@ -1690,7 +1670,7 @@ function NotesPanel() {
     >
       <EditorForm
         title={draft.title || "New note"}
-        onSave={() => void save(draft)}
+        onSave={() => save(draft)}
         onDelete={
           items.some((item) => item.id === draft.id)
             ? () =>
@@ -2686,7 +2666,7 @@ function ManagementLayout<T extends { id: string }>({
   const t = useTranslation();
   const [editorOpen, setEditorOpen] = useState(false);
   const editor = isValidElement<EditorFormProps>(children)
-    ? cloneElement(children, { onClose: () => setEditorOpen(false) })
+    ? cloneElement(children, { key: selectedId, onClose: () => setEditorOpen(false) })
     : children;
   return (
     <section className="management-panel workflow-section">
@@ -2825,10 +2805,10 @@ function WorkflowHeader({
 
 interface EditorFormProps {
   title: string;
-  onSave: () => void;
+  onSave: () => Promise<unknown>;
   onDelete?: () => void;
   onClose?: () => void;
-  secondaryAction?: { label: string; onClick: () => void };
+  secondaryAction?: { label: string; onClick: () => void | Promise<void> };
   children: React.ReactNode;
 }
 
@@ -2841,6 +2821,20 @@ function EditorForm({
   children,
 }: EditorFormProps) {
   const t = useTranslation();
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string>();
+  async function submit(action: () => unknown, close: boolean) {
+    setWorking(true);
+    setError(undefined);
+    try {
+      await action();
+      if (close) onClose?.();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setWorking(false);
+    }
+  }
   return (
     <div className="inline-editor">
       <div className="inline-editor-header">
@@ -2852,13 +2846,15 @@ function EditorForm({
         ) : null}
       </div>
       <div className="form-grid">{children}</div>
+      {error && <p className="form-error" role="alert">{error}</p>}
       <footer className="inline-editor-footer">
         <div>
           {secondaryAction ? (
             <button
               className="secondary-button"
               type="button"
-              onClick={secondaryAction.onClick}
+              disabled={working}
+              onClick={() => void submit(secondaryAction.onClick, false)}
             >
               {t(secondaryAction.label)}
             </button>
@@ -2889,10 +2885,8 @@ function EditorForm({
           <button
             className="primary-button"
             type="button"
-            onClick={() => {
-              onSave();
-              onClose?.();
-            }}
+            disabled={working}
+            onClick={() => void submit(onSave, true)}
           >
             <Save size={14} />
             {t("Save")}

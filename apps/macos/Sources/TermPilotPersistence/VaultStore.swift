@@ -2125,6 +2125,18 @@ private struct HistoryRecord: Codable, FetchableRecord, PersistableRecord {
     }
 }
 
+// Older projections can have missing dates or an updatedAt from before the last sync.
+private func decodeVaultPayload<T: Decodable>(_ type: T.Type, from data: Data, updatedAt: Date, decoder: JSONDecoder) throws -> T {
+    guard var fields = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Expected a vault record object"))
+    }
+    fields["updatedAt"] = updatedAt.timeIntervalSinceReferenceDate
+    if fields["createdAt"] == nil || fields["createdAt"] is NSNull {
+        fields["createdAt"] = updatedAt.timeIntervalSinceReferenceDate
+    }
+    return try decoder.decode(type, from: JSONSerialization.data(withJSONObject: fields))
+}
+
 private struct PortForwardRuleRecord: Codable, FetchableRecord, PersistableRecord {
     static let databaseTableName = "port_forward_rules"
 
@@ -2148,7 +2160,7 @@ private struct PortForwardRuleRecord: Codable, FetchableRecord, PersistableRecor
     }
 
     func rule(decoder: JSONDecoder) throws -> PortForwardRule {
-        try decoder.decode(PortForwardRule.self, from: payload)
+        try decodeVaultPayload(PortForwardRule.self, from: payload, updatedAt: updatedAt, decoder: decoder)
     }
 }
 
@@ -2224,7 +2236,7 @@ private struct AutomationScriptRecord: Codable, FetchableRecord, PersistableReco
     }
 
     func script(decoder: JSONDecoder) throws -> AutomationScript {
-        try decoder.decode(AutomationScript.self, from: payload)
+        try decodeVaultPayload(AutomationScript.self, from: payload, updatedAt: updatedAt, decoder: decoder)
     }
 }
 
@@ -2251,6 +2263,6 @@ private struct HostNoteRecord: Codable, FetchableRecord, PersistableRecord {
     }
 
     func note(decoder: JSONDecoder) throws -> HostNote {
-        try decoder.decode(HostNote.self, from: payload)
+        try decodeVaultPayload(HostNote.self, from: payload, updatedAt: updatedAt, decoder: decoder)
     }
 }

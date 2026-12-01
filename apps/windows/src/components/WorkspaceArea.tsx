@@ -40,6 +40,7 @@ import {
   Zap,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
+import { api } from "../api";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 
@@ -1829,10 +1830,10 @@ function SidePanelContent({
     return <ContextCommandHistory host={host} session={session} />;
   }
   if (selected === "notes") {
-    return <ContextNotes hostId={host?.id} />;
+    return <ContextNotes key={host?.id} hostId={host?.id} />;
   }
   if (selected === "forwards" && host) {
-    return <ContextForwards host={host} />;
+    return <ContextForwards key={host.id} host={host} />;
   }
 
   if (!host) {
@@ -2268,45 +2269,54 @@ function ContextNotes({ hostId }: { hostId?: string }) {
     () => allNotes.filter((note) => note.hostId === hostId),
     [allNotes, hostId],
   );
-  const [selectedNoteId, setSelectedNoteId] = useState<string | null>();
+  const [selected, setSelected] = useState<HostNote | null>();
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
 
   useEffect(() => {
-    if (selectedNoteId === null) return;
-    const selected = notes.find((note) => note.id === selectedNoteId);
-    if (selected) return;
-    const first = notes[0];
-    setSelectedNoteId(first?.id);
-    setTitle(first?.title ?? "");
-    setBody(first?.body ?? "");
-  }, [hostId, notes, selectedNoteId]);
+    if (selected === null || (selected && notes.some(note => note.id === selected.id))) return;
+    if (notes[0]) {
+      loadNote(notes[0]);
+    } else if (selected) {
+      beginNewNote();
+    }
+  }, [notes, selected]);
 
   function beginNewNote() {
-    setSelectedNoteId(null);
+    setSelected(null);
     setTitle("");
     setBody("");
+    setError(undefined);
   }
 
   function loadNote(note: HostNote) {
-    setSelectedNoteId(note.id);
+    setSelected(note);
     setTitle(note.title);
     setBody(note.body);
+    setError(undefined);
   }
 
-  function persistNote() {
-    const existing = notes.find((note) => note.id === selectedNoteId);
+  async function persistNote() {
+    setSaving(true);
+    setError(undefined);
     const timestamp = new Date().toISOString();
-    const note: HostNote = {
-      id: existing?.id ?? crypto.randomUUID(),
-      hostId,
-      title: title.trim() || t("New Note"),
-      body,
-      createdAt: existing?.createdAt ?? timestamp,
-      updatedAt: timestamp,
-    };
-    setSelectedNoteId(note.id);
-    void saveNote(note);
+    try {
+      const saved = await saveNote({
+        id: selected?.id ?? crypto.randomUUID(),
+        hostId,
+        title: title.trim() || t("New Note"),
+        body,
+        createdAt: selected?.createdAt ?? timestamp,
+        updatedAt: selected?.updatedAt ?? timestamp,
+      });
+      setSelected(saved);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -2314,7 +2324,7 @@ function ContextNotes({ hostId }: { hostId?: string }) {
       <div className="side-tool-scroll">
         <header className="side-tool-title-row">
           <h3>{t("Host Notes")}</h3>
-          <button type="button" onClick={beginNewNote}>
+          <button type="button" disabled={saving} onClick={beginNewNote}>
             <FilePlus2 size={12} />
             {t("New Note")}
           </button>
@@ -2322,7 +2332,8 @@ function ContextNotes({ hostId }: { hostId?: string }) {
         <div className="side-note-list">
           {notes.map((note) => (
             <button
-              className={selectedNoteId === note.id ? "is-active" : ""}
+              disabled={saving}
+              className={selected?.id === note.id ? "is-active" : ""}
               key={note.id}
               type="button"
               onClick={() => loadNote(note)}
@@ -2344,13 +2355,15 @@ function ContextNotes({ hostId }: { hostId?: string }) {
           onChange={(event) => setBody(event.target.value)}
         />
       </div>
+      {error && <p className="side-tool-error" role="alert">{error}</p>}
       <footer className="side-tool-footer">
-        {selectedNoteId ? (
+        {selected ? (
           <button
             className="is-danger"
+            disabled={saving}
             type="button"
             onClick={() => {
-              const id = selectedNoteId;
+              const id = selected.id;
               beginNewNote();
               void deleteEntity("note", id);
             }}
@@ -2361,7 +2374,7 @@ function ContextNotes({ hostId }: { hostId?: string }) {
         ) : (
           <span />
         )}
-        <button className="is-primary" type="button" onClick={persistNote}>
+        <button className="is-primary" type="button" disabled={saving} onClick={persistNote}>
           <Save size={12} />
           {t("Save")}
         </button>
@@ -2652,7 +2665,8 @@ function ContextForwards({ host }: { host: Host }) {
     () => allForwards.filter((rule) => rule.hostId === host.id),
     [allForwards, host.id],
   );
-  const [editingRuleId, setEditingRuleId] = useState<string>();
+  const [editingRule, setEditingRule] = useState<PortForwardRule>();
+  const [saving, setSaving] = useState(false);
   const [name, setName] = useState("");
   const [kind, setKind] = useState<PortForwardRule["kind"]>("local");
   const [localEndpoint, setLocalEndpoint] = useState("127.0.0.1:8080");
@@ -2665,7 +2679,7 @@ function ContextForwards({ host }: { host: Host }) {
   }, [host.id]);
 
   function resetForm() {
-    setEditingRuleId(undefined);
+    setEditingRule(undefined);
     setName(t("Local Forward"));
     setKind("local");
     setLocalEndpoint("127.0.0.1:8080");
@@ -2675,7 +2689,7 @@ function ContextForwards({ host }: { host: Host }) {
   }
 
   function loadRule(rule: PortForwardRule) {
-    setEditingRuleId(rule.id);
+    setEditingRule(rule);
     setName(rule.name);
     setKind(rule.kind);
     setLocalEndpoint(`${rule.bindAddress}:${rule.localPort}`);
@@ -2686,7 +2700,7 @@ function ContextForwards({ host }: { host: Host }) {
     setValidationMessage(undefined);
   }
 
-  function persistRule() {
+  async function persistRule() {
     const local = parseForwardEndpoint(localEndpoint);
     const remote =
       kind === "dynamic"
@@ -2700,78 +2714,55 @@ function ContextForwards({ host }: { host: Host }) {
       setValidationMessage(t("Enter a valid remote IP:port."));
       return;
     }
-    const existing = forwards.find((rule) => rule.id === editingRuleId);
     const timestamp = new Date().toISOString();
     const rule: PortForwardRule = {
-      id: existing?.id ?? crypto.randomUUID(),
+      id: editingRule?.id ?? crypto.randomUUID(),
       hostId: host.id,
       name: name.trim() || t("Local Forward"),
-      order: existing?.order,
+      order: editingRule?.order,
       kind,
       bindAddress: local.host,
       localPort: local.port,
       remoteHost: remote.host,
       remotePort: remote.port,
       autoStart,
-      status: existing?.status ?? "inactive",
-      error: existing?.error,
-      createdAt: existing?.createdAt ?? timestamp,
-      updatedAt: timestamp,
-      lastUsedAt: existing?.lastUsedAt,
+      status: editingRule?.status ?? "inactive",
+      error: editingRule?.error,
+      createdAt: editingRule?.createdAt ?? timestamp,
+      updatedAt: editingRule?.updatedAt ?? timestamp,
+      lastUsedAt: editingRule?.lastUsedAt,
     };
-    setEditingRuleId(rule.id);
     setValidationMessage(undefined);
-    void saveForward(rule);
+    setSaving(true);
+    try {
+      setEditingRule(await saveForward(rule));
+    } catch (reason) {
+      setValidationMessage(String(reason));
+    } finally {
+      setSaving(false);
+    }
   }
 
-  function toggleRule(rule: PortForwardRule) {
-    if (rule.status === "active" || rule.status === "connecting") {
-      void invoke("forward_stop", { id: rule.id }).then(() =>
-        saveForward({
-          ...rule,
-          status: "inactive",
-          error: undefined,
-          updatedAt: new Date().toISOString(),
-        }),
-      );
-      return;
+  async function toggleRule(rule: PortForwardRule) {
+    try {
+      if (rule.status === "active" || rule.status === "connecting") {
+        await api.stopForward(rule.id);
+        await useAppStore.getState().setForwardStatus(rule.id, "inactive");
+        return;
+      }
+      await api.startForward(host, rule, autoAcceptHostKeys);
+      await useAppStore.getState().setForwardStatus(rule.id, "active");
+    } catch (reason) {
+      await useAppStore.getState().setForwardStatus(rule.id, "error", String(reason));
+      setValidationMessage(String(reason));
     }
-    const connecting: PortForwardRule = {
-      ...rule,
-      status: "connecting",
-      error: undefined,
-      updatedAt: new Date().toISOString(),
-    };
-    void saveForward(connecting);
-    void invoke("forward_start", {
-      host,
-      rule,
-      autoAcceptHostKeys,
-    })
-      .then(() =>
-        saveForward({
-          ...rule,
-          status: "active",
-          error: undefined,
-          lastUsedAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        }),
-      )
-      .catch((reason: unknown) =>
-        saveForward({
-          ...rule,
-          status: "error",
-          error: String(reason),
-          updatedAt: new Date().toISOString(),
-        }),
-      );
   }
 
   return (
     <div className="side-forward-panel side-tool-scroll">
       <header className="side-tool-title-row">
         <h3>{t("Port Forwarding")}</h3>
-        <button type="button" onClick={resetForm}>
+        <button type="button" disabled={saving} onClick={resetForm}>
           <Plus size={12} />
           {t("New Forward")}
         </button>
@@ -2792,7 +2783,7 @@ function ContextForwards({ host }: { host: Host }) {
                     : "Start",
                 )}
               </button>
-              <button type="button" onClick={() => loadRule(rule)}>
+              <button type="button" disabled={saving} onClick={() => loadRule(rule)}>
                 {t("Edit")}
               </button>
               <button
@@ -2855,7 +2846,7 @@ function ContextForwards({ host }: { host: Host }) {
           <p className="side-tool-error">{validationMessage}</p>
         ) : null}
         <footer>
-          <button className="is-primary" type="button" onClick={persistRule}>
+          <button className="is-primary" type="button" disabled={saving} onClick={persistRule}>
             <Save size={12} />
             {t("Save")}
           </button>

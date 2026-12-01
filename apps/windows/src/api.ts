@@ -47,6 +47,8 @@ export const api = {
   deleteProxy: (id: string) => invoke<void>("delete_proxy", { id }),
   saveForward: (rule: PortForwardRule) =>
     invoke<PortForwardRule>("save_forward", { rule }),
+  setForwardStatus: (id: string, status: PortForwardRule["status"], error?: string) =>
+    invoke<PortForwardRule | null>("set_forward_status", { id, status, error }),
   startForward: (
     host: Host,
     rule: PortForwardRule,

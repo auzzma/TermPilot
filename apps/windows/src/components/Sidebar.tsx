@@ -76,7 +76,7 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
   const saveHosts = useAppStore((state) => state.saveHosts);
   const deleteHost = useAppStore((state) => state.deleteHost);
   const [search, setSearch] = useState("");
-  const [scriptError, setScriptError] = useState<string>();
+  const [actionError, setActionError] = useState<string>();
   const [editingHost, setEditingHost] = useState<Host>();
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() =>
     initialCollapsedGroupIds(groups),
@@ -380,7 +380,6 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
                   ...host,
                   proxyProfileId,
                   proxyConfiguration: undefined,
-                  updatedAt: now(),
                 }));
               }}
             >
@@ -398,7 +397,7 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
           </div>
         ) : null}
 
-        {scriptError && <p className="form-error" role="alert">{scriptError}</p>}
+        {actionError && <p className="form-error" role="alert">{actionError}</p>}
         <div className="sidebar-hosts-label">{t("Hosts")}</div>
         <div className="host-tree">
           {rootHosts.map((host) => (
@@ -541,10 +540,10 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
                         type="button"
                         onClick={() => {
                           const host = hostMenu.host;
-                          setScriptError(undefined);
+                          setActionError(undefined);
                           void savedScriptPlan(script, "run")
                             .then((command) => connectHost(host, undefined, command))
-                            .catch((reason) => setScriptError(t(reason instanceof Error ? reason.message : String(reason))));
+                            .catch((reason) => setActionError(t(reason instanceof Error ? reason.message : String(reason))));
                           setHostMenu(undefined);
                         }}
                       >
@@ -599,8 +598,7 @@ export function Sidebar({ onCollapse }: { onCollapse: () => void }) {
                     createdAt: timestamp,
                     updatedAt: timestamp,
                   };
-                  void saveHost(copiedHost);
-                  setEditingHost(copiedHost);
+                  void saveHost(copiedHost).then(setEditingHost).catch((reason) => setActionError(String(reason)));
                   setHostMenu(undefined);
                 }}
               >
@@ -1088,7 +1086,6 @@ export function hostsMovedToGroup(
   );
 
   const updated = new Map<string, Host>();
-  const updatedAt = now();
   for (const affectedGroupId of affectedGroups.values()) {
     const remaining = hosts
       .filter(
@@ -1103,7 +1100,6 @@ export function hostsMovedToGroup(
         ...host,
         groupId: affectedGroupId,
         sortOrder,
-        updatedAt,
       });
     });
   }

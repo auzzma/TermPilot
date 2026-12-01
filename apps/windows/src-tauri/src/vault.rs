@@ -9,7 +9,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use termpilot_core::vault::{model::backup_dates, Vault};
+use termpilot_core::vault::{model::{is_date_key, iso_date, swift_date}, Vault};
 type Result<T> = std::result::Result<T, String>;
 pub struct VaultStore {
     pub directory: PathBuf,
@@ -66,14 +66,18 @@ pub fn keys(mut value: Value, to_core: bool) -> Value {
                 (false, "sftpFollowsTerminalCWD") => "sftpFollowsTerminalCwd",
                 _ => &key,
             };
-            obj.insert(mapped.into(), keys(v, to_core));
+            let converted = if is_date_key(&key) {
+                if to_core { swift_date(&v) } else { iso_date(&v, chrono::SecondsFormat::AutoSi) }
+            } else {
+                keys(v, to_core)
+            };
+            obj.insert(mapped.into(), converted);
         }
     } else if let Some(array) = value.as_array_mut() {
         for v in array {
             *v = keys(v.take(), to_core);
         }
     }
-    backup_dates(&mut value, !to_core);
     value
 }
 fn decode<T: DeserializeOwned>(mut value: Value, collection: &str) -> Result<T> {
@@ -294,6 +298,13 @@ impl VaultStore {
     pub fn save_forward(&self, v: PortForwardRule) -> Result<PortForwardRule> {
         self.save("forwards", v)
     }
+    pub fn set_forward_status(&self, id: &str, status: PortForwardStatus, error: Option<String>) -> Result<Option<PortForwardRule>> {
+        self.inner.lock()
+            .set_forward_status(&json!(id), &json!(status), &json!(error))
+            .map_err(err)?
+            .map(|rule| decode(rule, "forwards"))
+            .transpose()
+    }
     pub fn save_script(&self, v: AutomationScript) -> Result<AutomationScript> {
         self.save("scripts", v)
     }
@@ -474,6 +485,10 @@ mod tests {
     fn presentation_keys_round_trip() {
         let a = json!({"credentialId":"a","groupId":"b","createdAt":"2026-10-05T00:00:00Z","proxyConfiguration":{"credentialId":"c"}});
         assert_eq!(keys(keys(a.clone(), true), false), a);
+        for fraction in ["001", "281", "999"] {
+            let item = json!({"updatedAt":format!("2026-10-05T00:00:00.{fraction}Z")});
+            assert_eq!(keys(keys(item.clone(), true), false), item);
+        }
     }
     #[test]
     fn vault_shared_schema_round_trip() {
@@ -493,6 +508,47 @@ mod tests {
         assert_eq!(snapshot.hosts[0].password.as_deref(), Some("test-secret"));
         let bytes = fs::read(p.join("vault.sqlite")).unwrap();
         assert!(!bytes.windows(11).any(|s| s == b"test-secret"));
+        drop(store);
+        fs::remove_dir_all(p).unwrap();
+    }
+
+    #[test]
+    fn sync_configured_editor_round_trips_the_read_version() {
+        let p = std::env::temp_dir().join(format!("TermPilot-editor-{}", uuid::Uuid::new_v4()));
+        let store = VaultStore::open(p.clone()).unwrap();
+        termpilot_core::sync::dispatch(&json!({
+            "method": "sync.configure", "directory": p, "provider": {"kind":"folder","path":p.join("cloud")},
+            "passphrase":"fixture-editor-passphrase", "auto":false, "confirmed":true
+        }), None).unwrap();
+        let host = serde_json::from_value(json!({"label":"before","hostname":"fixture.invalid","username":"ops","authentication":"agent"})).unwrap();
+        let saved = store.save_host(host).unwrap();
+        let db = store.ui_database().unwrap();
+        termpilot_core::sync::journal::register(&db, &fs::read(p.join("credential.key")).unwrap()).unwrap();
+        db.execute("UPDATE hosts SET updated_at='2025-01-01 00:00:00.281' WHERE id=?1", [&saved.id]).unwrap();
+        let draft = store.list::<Host>("hosts").unwrap().remove(0);
+        assert_eq!(draft.updated_at, "2025-01-01T00:00:00.281Z");
+        let saved = store.save_host(draft.clone()).unwrap();
+        store.save_hosts(vec![saved]).unwrap();
+        assert!(store.save_host(draft).unwrap_err().contains("staleEdit"));
+        let credential = serde_json::from_value(json!({"label":"secret","username":"ops","kind":"password","password":"fixture"})).unwrap();
+        let credential = store.save_credential(credential).unwrap();
+        store.save_credential(credential).unwrap();
+        let group = serde_json::from_value(json!({"name":"group"})).unwrap();
+        let mut group = store.save_group(group).unwrap();
+        group.name = "renamed".into();
+        assert_eq!(store.save_group(group).unwrap().name, "renamed");
+
+        let rule = serde_json::from_value(json!({"name":"forward","kind":"dynamic","localPort":8080})).unwrap();
+        let mut rule = store.save_forward(rule).unwrap();
+        rule.name = "edited".into();
+        let saved = store.save_forward(rule).unwrap();
+        let active = store.set_forward_status(&saved.id, PortForwardStatus::Active, None).unwrap().unwrap();
+        assert_eq!(active.name, "edited");
+        assert!(active.last_used_at.is_some());
+        let repeated = store.set_forward_status(&saved.id, PortForwardStatus::Active, None).unwrap().unwrap();
+        assert_eq!(repeated.updated_at, active.updated_at);
+        assert_eq!(repeated.last_used_at, active.last_used_at);
+        drop(db);
         drop(store);
         fs::remove_dir_all(p).unwrap();
     }

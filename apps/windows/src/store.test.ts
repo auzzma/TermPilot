@@ -8,6 +8,7 @@ vi.mock("./api", () => ({
     saveHosts: vi.fn().mockImplementation(async (hosts) => hosts),
     deleteGroup: vi.fn().mockResolvedValue(undefined),
     saveForward: vi.fn().mockImplementation(async (rule) => rule),
+    setForwardStatus: vi.fn(),
     startForward: vi.fn().mockResolvedValue(undefined),
     appendHistory: vi.fn().mockResolvedValue(undefined),
     appendCommandHistory: vi.fn().mockResolvedValue(undefined),
@@ -987,7 +988,7 @@ describe("workspace tree", () => {
     ).toBeUndefined();
   });
 
-  it("persists runtime port-forward status updates", () => {
+  it("adopts the version returned by a runtime-only forward update", async () => {
     const forward = {
       id: "forward",
       hostId: "host",
@@ -1004,12 +1005,12 @@ describe("workspace tree", () => {
     };
     useAppStore.setState({ forwards: [forward] });
 
-    useAppStore.getState().setForwardStatus("forward", "active");
+    const saved = { ...forward, status: "active" as const, updatedAt: "2026-01-01T00:00:01.123Z" };
+    vi.mocked(api.setForwardStatus).mockResolvedValueOnce(saved);
+    await useAppStore.getState().setForwardStatus("forward", "active");
 
-    const updated = useAppStore.getState().forwards[0];
-    expect(updated.status).toBe("active");
-    expect(updated.lastUsedAt).toBeDefined();
-    expect(api.saveForward).toHaveBeenCalledWith(updated);
+    expect(api.setForwardStatus).toHaveBeenCalledWith("forward", "active", undefined);
+    expect(useAppStore.getState().forwards[0]).toEqual(saved);
   });
 
   it("records one connection history lifecycle per session", () => {

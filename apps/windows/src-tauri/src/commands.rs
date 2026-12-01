@@ -3,7 +3,7 @@ use tauri::{AppHandle, State, WebviewUrl, WebviewWindowBuilder};
 
 use crate::domain::{
     AppPreferences, AutomationScript, BootstrapSnapshot, CommandHistoryEntry,
-    ConnectionHistoryEntry, Credential, Host, HostGroup, HostNote, PortForwardRule, ProxyProfile,
+    ConnectionHistoryEntry, Credential, Host, HostGroup, HostNote, PortForwardRule, PortForwardStatus, ProxyProfile,
     Snippet, WorkspaceSnapshot,
 };
 use crate::platform::PlatformProfile;
@@ -142,6 +142,16 @@ pub fn save_forward(
     rule: PortForwardRule,
 ) -> Result<PortForwardRule, String> {
     state.vault.save_forward(rule).map_err(error_message)
+}
+
+#[tauri::command]
+pub fn set_forward_status(
+    state: State<'_, AppServices>,
+    id: String,
+    status: PortForwardStatus,
+    error: Option<String>,
+) -> Result<Option<PortForwardRule>, String> {
+    state.vault.set_forward_status(&id, status, error)
 }
 
 #[tauri::command]

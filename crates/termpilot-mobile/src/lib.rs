@@ -434,6 +434,36 @@ mod session_tests {
     use super::*;
 
     #[test]
+    fn synced_note_rejects_an_old_mobile_draft_and_accepts_a_reopened_one() {
+        let root = std::env::temp_dir().join(format!("TermPilot-mobile-edit-{}", std::process::id()));
+        let a = Client::new(root.join("a"), &[1; 32]).unwrap();
+        let b = Client::new(root.join("b"), &[2; 32]).unwrap();
+        let options = json!({"method":"sync.configure","provider":{"kind":"folder","path":root.join("cloud")},
+            "auto":false,"confirmed":true,"passphrase":"mobile-fixture-passphrase"});
+        let mut join = options.clone();
+        join["library"] = a.dispatch(options).unwrap()["library"].clone();
+        b.dispatch(join).unwrap();
+
+        let saved = a.dispatch(json!({"method":"vault.save","collection":"notes","item":{"title":"note","body":"first"}})).unwrap();
+        let get = json!({"method":"vault.get","collection":"notes","id":saved["item"]["id"]});
+        let save = |item: Value| json!({"method":"vault.save","collection":"notes","item":item});
+        let old = a.dispatch(get.clone()).unwrap()["item"].clone();
+        a.dispatch(json!({"method":"sync.run"})).unwrap();
+        b.dispatch(json!({"method":"sync.run"})).unwrap();
+        let mut remote = b.dispatch(get.clone()).unwrap()["item"].clone();
+        remote["body"] = json!("remote");
+        b.dispatch(save(remote)).unwrap();
+        b.dispatch(json!({"method":"sync.run"})).unwrap();
+        a.dispatch(json!({"method":"sync.run"})).unwrap();
+        assert!(a.dispatch(save(old)).is_err());
+        let fresh = a.dispatch(get).unwrap()["item"].clone();
+        assert_eq!(fresh["body"], "remote");
+        let edited = a.dispatch(save(fresh)).unwrap();
+        a.dispatch(save(edited["item"].clone())).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn closed_worker_is_not_reported_as_queue_pressure() {
         let (tx, rx) = mpsc::channel(1);
         let session = Session {

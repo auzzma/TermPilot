@@ -258,6 +258,11 @@ impl Vault {
                 object.insert(key(column), value);
             }
             if let Some(mut payload) = object.remove("payload") {
+                // Older sync projections could leave the embedded timestamp stale or absent.
+                payload["updatedAt"] = object["updatedAt"].clone();
+                if payload["createdAt"].is_null() {
+                    payload["createdAt"] = object["updatedAt"].clone();
+                }
                 if let Some(id) = object.get("hostID") {
                     payload["hostID"] = id.clone();
                 }
@@ -515,6 +520,21 @@ impl Vault {
                 self.save_inner("screenSharing", profile)?;
             }
             Ok(saved)
+        })
+    }
+    /// Engine events own only runtime fields. Multiple windows can receive the same event.
+    pub fn set_forward_status(&self, id: &Value, status: &Value, error: &Value) -> Result<Option<Value>> {
+        self.transaction(|| {
+            let Some(mut rule) = self.get("forwards", id)? else { return Ok(None) };
+            if rule["status"] == *status && rule["error"] == *error {
+                return Ok(Some(rule));
+            }
+            rule["status"] = status.clone();
+            rule["error"] = error.clone();
+            if status == "active" {
+                rule["lastUsedAt"] = now();
+            }
+            self.save_inner("forwards", rule).map(Some)
         })
     }
     /// Atomically validate and save a batch, including AI-assisted imports.

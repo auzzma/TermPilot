@@ -8,8 +8,8 @@ android {
         targetSdk = 36
         providers.gradleProperty("termpilotAbi").orNull?.let { ndk.abiFilters += it }
         // Increase for each Android release; versionName remains the public version.
-        versionCode = 28
-        versionName = "0.2.6"
+        versionCode = 29
+        versionName = "0.2.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }

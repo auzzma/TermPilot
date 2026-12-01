@@ -221,7 +221,6 @@ impl Host {
         if matches!(self.sftp_file_protocol, SftpFileProtocol::Scp) {
             self.sftp_uses_sudo = false;
         }
-        self.updated_at = now();
         Ok(())
     }
 }
@@ -293,7 +292,6 @@ impl Credential {
                 }
             }
         }
-        self.updated_at = now();
         Ok(())
     }
 }
@@ -317,7 +315,6 @@ impl ProxyProfile {
     pub fn validate(&mut self) -> Result<(), DomainError> {
         self.label = required(&self.label, "proxy name")?;
         self.configuration.validate()?;
-        self.updated_at = now();
         Ok(())
     }
 }
@@ -382,7 +379,6 @@ impl PortForwardRule {
                 return Err(DomainError::InvalidPort("remote port"));
             }
         }
-        self.updated_at = now();
         Ok(())
     }
 }
